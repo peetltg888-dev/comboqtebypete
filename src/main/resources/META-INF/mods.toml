@@ -1,1 +1,26 @@
-mods.toml
+modLoader="javafml"
+loaderVersion="[47,)"
+license="MIT"
+
+[[mods]]
+modId="epic_combo_qte"
+version="1.0.0"
+displayName="Epic Combo QTE"
+authors="Pete"
+description='''
+5-hit combo timing bar QTE mod for Forge 1.20.1. Hit an enemy 5 times to trigger a 2-cycle vertical timing bar and press the configured key (default: R) in the center zone to deal 9% bonus damage of your last hit.
+'''
+
+[[dependencies.epic_combo_qte]]
+    modId="forge"
+    mandatory=true
+    versionRange="[47,)"
+    ordering="NONE"
+    side="BOTH"
+
+[[dependencies.epic_combo_qte]]
+    modId="minecraft"
+    mandatory=true
+    versionRange="[1.20.1,1.21)"
+    ordering="NONE"
+    side="BOTH"
