@@ -25,12 +25,27 @@ jobs:
           gradle-version: '8.1.1'
           cache-disabled: true
 
+      - name: Ensure settings.gradle exists
+        run: |
+          if [ ! -f settings.gradle ]; then
+            echo "rootProject.name = 'epic_combo_qte'" > settings.gradle
+          fi
+
       - name: Build Mod (.jar)
         run: gradle --no-daemon build
+
+      - name: List generated files
+        run: |
+          echo "=== Files in build/libs ==="
+          ls -la build/libs || true
+          echo "=== All .jar files ==="
+          find . -name "*.jar" || true
 
       - name: Upload Mod Artifact
         uses: actions/upload-artifact@v4
         with:
           name: epic_combo_qte-1.0.0-jar
-          path: build/libs/*.jar
+          path: |
+            build/libs/*.jar
+            **/build/libs/*.jar
           if-no-files-found: error
