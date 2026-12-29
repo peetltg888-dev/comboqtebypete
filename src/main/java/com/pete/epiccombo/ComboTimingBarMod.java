@@ -171,4 +171,163 @@ public class ComboTimingBarMod {
                 StartQtePacket::encode, StartQtePacket::decode, StartQtePacket::handle,
                 java.util.Optional.of(NetworkDirection.PLAY_TO_CLIENT));
         CHANNEL.registerMessage(packetId++, QteResultPacket.class,
-                QteResultPacket::encode, Qte
+                QteResultPacket::encode, QteResultPacket::decode, QteResultPacket::handle,
+                java.util.Optional.of(NetworkDirection.PLAY_TO_SERVER));
+
+        // ลงทะเบียน Event ฝั่ง Server
+        MinecraftForge.EVENT_BUS.register(this);
+    }
+
+    @SubscribeEvent
+    public void onLivingHurt(LivingHurtEvent event) {
+        LivingEntity target = event.getEntity();
+        if (target.level().isClientSide() || event.getAmount() <= 0f) {
+            return;
+        }
+        if (!(event.getSource().getEntity() instanceof ServerPlayer player)) {
+            return;
+        }
+
+        PlayerComboState state = SERVER_STATES.computeIfAbsent(player.getUUID(), id -> new PlayerComboState());
+
+        // ข้ามการนับฮิตถ้าดาเมจนี้มาจากโบนัส 9% ของ QTE เอง
+        if (state.applyingBonusDamage) {
+            return;
+        }
+
+        state.hitCount++;
+        state.lastTargetUuid = target.getUUID();
+        state.lastDamage = event.getAmount();
+
+        if (state.hitCount >= HITS_REQUIRED) {
+            state.hitCount = 0;
+            // เปิดหน้าต่างเวลาฝั่งเซิร์ฟเวอร์ 5 วินาที (100 ticks)
+            state.qteExpireTick = player.level().getGameTime() + 100L;
+
+            CHANNEL.send(
+                    PacketDistributor.PLAYER.with(() -> player),
+                    new StartQtePacket(target.getId(), event.getAmount())
+            );
+        }
+    }
+
+    // =========================================================
+    // 3. Client Mod Bus Events (KeyMapping & HUD Overlay)
+    // =========================================================
+
+    @Mod.EventBusSubscriber(modid = MOD_ID, bus = Mod.EventBusSubscriber.Bus.MOD, value = Dist.CLIENT)
+    public static class ClientModEvents {
+
+        public static KeyMapping QTE_KEY;
+
+        @SubscribeEvent
+        public static void registerKeys(RegisterKeyMappingsEvent event) {
+            // ตั้งค่าปุ่มกด (ผู้เล่นเปลี่ยนปุ่มเองได้ใน Controls)
+            QTE_KEY = new KeyMapping(
+                    "key." + MOD_ID + ".trigger",
+                    InputConstants.Type.KEYSYM,
+                    GLFW.GLFW_KEY_R,
+                    "key.categories." + MOD_ID
+            );
+            event.register(QTE_KEY);
+        }
+
+        @SubscribeEvent
+        public static void registerOverlays(RegisterGuiOverlaysEvent event) {
+            event.registerAbove(VanillaGuiOverlay.CROSSHAIR.id(), "qte_timing_bar", ClientEvents.QTE_OVERLAY);
+        }
+    }
+
+    // =========================================================
+    // 4. Client Forge Bus Events (Tick & Rendering)
+    // =========================================================
+
+    @Mod.EventBusSubscriber(modid = MOD_ID, bus = Mod.EventBusSubscriber.Bus.FORGE, value = Dist.CLIENT)
+    public static class ClientEvents {
+
+        private static boolean qteActive = false;
+        private static int activeTargetId = -1;
+        private static float markerProgress = 0f;   // 0.0 ถึง 1.0
+        private static int direction = 1;           // 1 = ขึ้น, -1 = ลง
+        private static int completedCycles = 0;     // นับรอบขึ้น-ลง (ครบ 2 รอบแล้วปิด)
+
+        // ความเร็วในการเลื่อนของขีด (ปรับได้ตามความยาก)
+        private static final float MARKER_SPEED_PER_TICK = 0.065f;
+        // โซนขีดเล็กๆ ตรงกลางหลอด (0.45 ถึง 0.55)
+        private static final float TARGET_ZONE_MIN = 0.45f;
+        private static final float TARGET_ZONE_MAX = 0.55f;
+
+        public static void startQte(int targetId) {
+            qteActive = true;
+            activeTargetId = targetId;
+            markerProgress = 0f;
+            direction = 1;
+            completedCycles = 0;
+        }
+
+        @SubscribeEvent
+        public static void onClientTick(TickEvent.ClientTickEvent event) {
+            if (event.phase != TickEvent.Phase.END || !qteActive) {
+                return;
+            }
+
+            Minecraft mc = Minecraft.getInstance();
+            if (mc.isPaused()) {
+                return;
+            }
+
+            // ตรวจจับการกดปุ่มที่ผู้เล่นตั้งไว้
+            while (ClientModEvents.QTE_KEY != null && ClientModEvents.QTE_KEY.consumeClick()) {
+                boolean isPerfect = (markerProgress >= TARGET_ZONE_MIN && markerProgress <= TARGET_ZONE_MAX);
+                qteActive = false;
+                CHANNEL.sendToServer(new QteResultPacket(activeTargetId, isPerfect));
+                return;
+            }
+
+            // เลื่อนขีดขึ้น-ลง
+            markerProgress += direction * MARKER_SPEED_PER_TICK;
+
+            if (markerProgress >= 1.0f) {
+                markerProgress = 1.0f;
+                direction = -1;
+            } else if (markerProgress <= 0.0f) {
+                markerProgress = 0.0f;
+                direction = 1;
+                completedCycles++;
+
+                // ครบ 2 รอบขึ้น-ลงแล้วให้ปิดหลอด
+                if (completedCycles >= 2) {
+                    qteActive = false;
+                    CHANNEL.sendToServer(new QteResultPacket(activeTargetId, false));
+                }
+            }
+        }
+
+        public static final IGuiOverlay QTE_OVERLAY = (ForgeGui gui, GuiGraphics guiGraphics, float partialTick, int screenWidth, int screenHeight) -> {
+            if (!qteActive) {
+                return;
+            }
+
+            // ขนาดและตำแหน่งหลอด (แนวตั้งข้างขวาของเป้าเล็งกลางจอ)
+            int barWidth = 10;
+            int barHeight = 90;
+            int barX = (screenWidth / 2) + 28;
+            int barY = (screenHeight - barHeight) / 2;
+
+            // 1. พื้นหลังหลอดและกรอบ
+            guiGraphics.fill(barX - 2, barY - 2, barX + barWidth + 2, barY + barHeight + 2, 0xCC111111);
+            guiGraphics.fill(barX, barY, barX + barWidth, barY + barHeight, 0xAA333333);
+
+            // 2. ขีดเล็กๆ ตรงกลาง (โซนเป้าหมายสีทอง)
+            int zoneTop = barY + (int) ((1.0f - TARGET_ZONE_MAX) * barHeight);
+            int zoneBottom = barY + (int) ((1.0f - TARGET_ZONE_MIN) * barHeight);
+            guiGraphics.fill(barX - 1, zoneTop, barX + barWidth + 1, zoneBottom, 0xFFFFD700);
+
+            // 3. ขีดวิ่งขึ้น-ลง (สีเขียวเมื่ออยู่ในโซนเป้าหมาย, สีขาวเมื่ออยู่นอกโซน)
+            boolean inZone = (markerProgress >= TARGET_ZONE_MIN && markerProgress <= TARGET_ZONE_MAX);
+            int markerColor = inZone ? 0xFF00FF66 : 0xFFFFFFFF;
+            int markerY = barY + (int) ((1.0f - markerProgress) * barHeight);
+            guiGraphics.fill(barX - 3, markerY - 2, barX + barWidth + 3, markerY + 2, markerColor);
+        };
+    }
+}
